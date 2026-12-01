@@ -13,6 +13,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  dialog,
   globalShortcut,
   ipcMain,
   Menu,
@@ -32,7 +33,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { loadConfig, openSecret, saveConfig, sealSecret, type Config } from "./config.ts";
-import { addressChanged, computerMenu, initComputer } from "./computer.ts";
+import { addressChanged, backgroundRunning, computerMenu, endBackground, initComputer } from "./computer.ts";
 import {
   filesInArgs,
   isWeb,
@@ -66,6 +67,8 @@ let winOrigin = "";
 let setupWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let quitting = false;
+/** The Mac is logging out, restarting or shutting down: quitting asks nothing then. */
+let leaving = false;
 /** Why Jarvis could not be opened, shown on the setup screen; empty when it opened. */
 let problem = "";
 let retryTimer: NodeJS.Timeout | undefined;
@@ -100,7 +103,25 @@ function start(): void {
     else showMain();
   });
 
-  app.on("before-quit", () => {
+  app.on("before-quit", (e) => {
+    // Commands Jarvis runs in the background go on past the app, unless its person says to end them (src/computer.ts).
+    const n = quitting || leaving ? 0 : backgroundRunning();
+    if (n) {
+      const choice = dialog.showMessageBoxSync({
+        type: "question",
+        message: `Jarvis is running ${n === 1 ? "a command" : `${n} commands`} in the background on this Mac.`,
+        detail: "Kept running, they go on after Jarvis quits, and Jarvis is told how they ended when it opens again.",
+        buttons: ["Keep Them Running", "End Them", "Cancel"],
+        defaultId: 0,
+        cancelId: 2,
+      });
+      if (choice === 2) return e.preventDefault();
+      if (choice === 1) {
+        e.preventDefault();
+        quitting = true;
+        return void endBackground().then(() => app.quit(), () => app.quit());
+      }
+    }
     quitting = true;
   });
   app.on("activate", () => showMain());
@@ -124,6 +145,10 @@ function start(): void {
     setupScreen();
     // Jarvis using this Mac for its person (src/computer.ts): on a Mac only.
     if (mac) {
+      // macOS says so before a logout, restart or shutdown, which no question may hold up.
+      powerMonitor.on("shutdown", () => {
+        leaving = true;
+      });
       initComputer({
         config: () => config,
         save: (c) => {

@@ -15,6 +15,15 @@
  * the Stop shortcut does the same from anywhere and turns control off. Every
  * request is written to a log here.
  *
+ * A command Jarvis asks to run in the background (src/background.ts) is
+ * answered at once and goes on past the request, and past this app quitting:
+ * three at once at most, never the same one twice at once, six hours each.
+ * Its log stays here, read only by a poll Jarvis asks for; when it ends, a
+ * notification says so (no output) and this Mac tells Jarvis by its own
+ * request, once. While any run, the menu bar's mark shows, with a menu to stop
+ * each; the banner stays for what Jarvis does in the foreground. Stop ends
+ * them too; turning control off from the menu does not.
+ *
  * What it will not do is the app's own rules (rules.ts), checked here and by
  * the helper at the moment it acts: no typing, keys or presses into a
  * terminal, System Settings, a password prompt, a password app or Jarvis
@@ -29,10 +38,11 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { openSecret, sealSecret, type Config } from "./config.ts";
 import { Helper } from "./helper.ts";
+import { check, list, markReported, pollOf, prune, running, startBackground, stopAll, stopOne } from "./background.ts";
 import { collect, findClaude, runRound, stopBuilds, tidyUp } from "./build.ts";
 import { ranHow, runCommand, stopCommands } from "./run.ts";
 import { screenshot } from "./screen.ts";
-import { answerOf, backoff, BEAT_MS, buildFileUrl, buildSourceUrl, buildUrl, eventsUrl, gotOf, isMacToken, keyCombo, LOCKED_APP, mayOpen, nearApps, plainName, readBuild, readRequest, REFUSED_APPS, STOP_SHORTCUT, type BuildRequest, type ComputerRequest } from "./rules.ts";
+import { answerOf, backoff, BEAT_MS, buildFileUrl, buildSourceUrl, buildUrl, CHECK_MS, commandUrl, endWords, eventsUrl, gotOf, helloOf, isMacToken, keyCombo, LOCKED_APP, mayOpen, mayStart, nearApps, plainName, POLL_MARGIN_MS, readBuild, readProcess, readRequest, REFUSED_APPS, reportOf, spanOf, STOP_SHORTCUT, type BuildRequest, type ComputerRequest, type Ended, type ProcessRequest } from "./rules.ts";
 
 const exec = promisify(execFile);
 
@@ -69,11 +79,24 @@ let busy = false;
 let building = false;
 /** Kept awake a while after a round, for the job's answer to come. */
 let awakeTail: NodeJS.Timeout | undefined;
+let awakeUntil = 0;
 let awake: number | null = null;
+/** Looking at background commands while any run; those whose end a notification has said; those whose report is on its way. */
+let watch: NodeJS.Timeout | undefined;
+const told = new Set<string>();
+const sending = new Set<string>();
 let banner: BrowserWindow | null = null;
 let bannerTimer: NodeJS.Timeout | undefined;
 
 const logFile = () => join(app.getPath("userData"), "computer.log");
+/** Where background commands keep their logs, exit files and manifest (src/background.ts). */
+const commandsDir = () => join(app.getPath("userData"), "commands");
+
+/** A command as a line of a menu or a notification: one line, cut short. */
+function short(s: string): string {
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length > 60 ? `${t.slice(0, 59)}…` : t;
+}
 
 function note(text: string): void {
   if (Notification.isSupported()) new Notification({ title: "Jarvis", body: text }).show();
@@ -109,6 +132,15 @@ export function initComputer(d: ComputerDeps): void {
   });
   powerMonitor.on("resume", reconnectNow);
   powerMonitor.on("unlock-screen", reconnectNow);
+  // What ran in the background while the app was closed: how each ended (its exit file, or lost), said and
+  // reported; those still running watched again from their own start, so their six hours still hold.
+  try {
+    check(commandsDir());
+    prune(commandsDir());
+  } catch (e) {
+    logLine("look at the background commands", false, e instanceof Error ? e.message : String(e));
+  }
+  backgroundChanged();
   if (deps.config()?.computerOn) turnOn();
   else deps.refresh();
 }
@@ -127,6 +159,15 @@ export function computerMenu(): MenuItemConstructorOptions[] {
   const items: MenuItemConstructorOptions[] = [
     { label: `Let Jarvis control this Mac${said}`, type: "checkbox", checked: on || status === "linking", click: (i) => (i.checked ? turnOn(true) : turnOff()) },
   ];
+  // Background commands go on with control off, so they are listed either way, each with its own Stop.
+  const bg = running(commandsDir());
+  if (bg.length) {
+    const since = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    items.push({
+      label: "Running for Jarvis",
+      submenu: bg.map((b) => ({ label: `${short(b.command)} (since ${since(b.startedAt)})`, submenu: [{ label: "Stop", click: () => void stopFromMenu(b.id) }] })),
+    });
+  }
   if (!on) return items;
   const ax = systemPreferences.isTrustedAccessibilityClient(false);
   const rec = systemPreferences.getMediaAccessStatus("screen") === "granted";
@@ -193,15 +234,17 @@ function turnOff(): void {
   set("off");
 }
 
-/** Stop, from the banner or the shortcut: what runs ends, and control is off until turned on again. */
+/** Stop, from the banner or the shortcut: what runs ends, background commands too, and control is off until turned on again. */
 async function stop(): Promise<void> {
   stopCommands();
   stopBuilds();
   helper.restart();
+  const ending = endBackground();
   // What was running answers that it was stopped before the socket closes, so Jarvis is not left waiting.
   for (let i = 0; i < 40 && busy; i++) await pause(50);
+  const left = await ending;
   turnOff();
-  note("Stopped. Jarvis can't use this Mac until you turn it on again in the menu bar.");
+  note(`Stopped.${left.length ? ` These could not be ended: ${left.map((c) => `“${short(c)}”`).join(", ")}.` : ""} Jarvis can't use this Mac until you turn it on again in the menu bar.`);
 }
 
 function close(): void {
@@ -236,8 +279,11 @@ function connect(): void {
   const ws = new WebSocket(eventsUrl(c.origin), { headers } as unknown as string[]);
   socket = ws;
   ws.onopen = () => {
+    // What this Mac can do, which Jarvis needs before it sends a background command; then any end not yet reported.
+    ws.send(helloOf());
     attempt = 0;
     set("on");
+    settle();
   };
   ws.onmessage = (e) => {
     if (typeof e.data === "string") void take(ws, e.data);
@@ -252,7 +298,13 @@ function connect(): void {
       if (now) deps.save({ ...now, computer: "", computerOn: false });
       close();
       set("off");
-      return note("This Mac was unlinked in Jarvis. Turn control on again to link it anew.");
+      // With no token left, nothing could tell Jarvis how a background command ended: they are ended now.
+      const had = running(commandsDir()).length;
+      return void endBackground().then((left) => {
+        markReported(commandsDir(), list(commandsDir()).filter((b) => b.end && !b.reported).map((b) => b.id));
+        const ended = had ? ` What it ran in the background here ${left.length ? `was ended, but for ${left.map((c) => `“${short(c)}”`).join(", ")}` : "was ended"}.` : "";
+        note(`This Mac was unlinked in Jarvis.${ended} Turn control on again to link it anew.`);
+      });
     }
     if (!deps.config()?.computerOn) return set("off");
     set("connecting");
@@ -271,6 +323,12 @@ async function take(ws: WebSocket, raw: string): Promise<void> {
   if (b) {
     ws.send(gotOf(b.id));
     return build(b);
+  }
+  // A background command: beside what else Jarvis asks, never busy, since a poll may wait a minute.
+  const p = readProcess(raw);
+  if (p) {
+    ws.send(gotOf(p.id));
+    return processReq(ws, p);
   }
   const r = readRequest(raw);
   if (!r) return;
@@ -379,17 +437,129 @@ async function handle(r: ComputerRequest): Promise<{ ok: boolean; text: string; 
   }
 }
 
-/** Kept from sleeping while a build works, and for half an hour after a round, for the job's answer. */
-function keepAwake(on: boolean): void {
+/**
+ * Kept from sleeping while a build works, for half an hour after a round (for
+ * the job's answer), and while a background command runs. A laptop whose lid
+ * closes sleeps all the same, and what runs pauses with it.
+ */
+function keepAwake(): void {
   clearTimeout(awakeTail);
-  if (on) {
-    if (awake === null) awake = powerSaveBlocker.start("prevent-app-suspension");
-    return;
-  }
-  awakeTail = setTimeout(() => {
-    if (awake !== null) powerSaveBlocker.stop(awake);
+  const tail = awakeUntil - Date.now();
+  const on = building || tail > 0 || running(commandsDir()).length > 0;
+  if (on && awake === null) awake = powerSaveBlocker.start("prevent-app-suspension");
+  if (!on && awake !== null) {
+    powerSaveBlocker.stop(awake);
     awake = null;
-  }, 30 * 60_000);
+  }
+  if (tail > 0) awakeTail = setTimeout(keepAwake, tail);
+}
+
+/** A background command Jarvis asked about (src/background.ts): answered on the socket it came on, while that is open. */
+async function processReq(ws: WebSocket, p: ProcessRequest): Promise<void> {
+  let out: { ok: boolean; text: string };
+  try {
+    out = await background(p);
+  } catch (e) {
+    out = { ok: false, text: e instanceof Error ? e.message : String(e) };
+  }
+  logLine(p.act === "start" ? `run in the background as ${p.handle}: ${p.text}` : `${p.act} ${p.handle}`, out.ok, out.text);
+  if (ws.readyState === WebSocket.OPEN) ws.send(answerOf(p.id, out.ok, out.text));
+}
+
+async function background(p: ProcessRequest): Promise<{ ok: boolean; text: string }> {
+  const dir = commandsDir();
+  const none = { ok: false, text: "This Mac has no background command by that handle." };
+  if (p.act === "start") {
+    check(dir);
+    const why = mayStart(list(dir), p.text ?? "");
+    if (why) return { ok: false, text: why };
+    startBackground(dir, p.handle, p.text ?? "");
+    note(`Jarvis started “${short(p.text ?? "")}” in the background.`);
+    backgroundChanged();
+    return { ok: true, text: "Started." };
+  }
+  if (p.act === "poll") {
+    const said = await pollOf(dir, p.handle, Math.max(0, p.ms - POLL_MARGIN_MS));
+    backgroundChanged();
+    return said === null ? none : { ok: true, text: said };
+  }
+  const r = await stopOne(dir, p.handle, "asked");
+  backgroundChanged();
+  if (r === "none") return none;
+  return { ok: r !== "failed", text: { ended: "Ended.", already: "Had already ended.", failed: "Could not end it." }[r] };
+}
+
+/** One stopped from the menu. */
+async function stopFromMenu(id: string): Promise<void> {
+  const r = await stopOne(commandsDir(), id, "stopped");
+  backgroundChanged();
+  if (r === "failed") note("It could not be ended.");
+}
+
+/** Every background command ended (Stop, a revoked Mac, quitting): the commands of those that could not be. */
+export async function endBackground(): Promise<string[]> {
+  if (!deps) return [];
+  try {
+    return (await stopAll(commandsDir(), "stopped")).map((b) => b.command);
+  } finally {
+    backgroundChanged();
+  }
+}
+
+/** How many background commands run, for quitting to ask about. */
+export const backgroundRunning = (): number => (deps ? running(commandsDir()).length : 0);
+
+/** Looked at while any run: one that ended is said and reported, one out of time ended. */
+function sweep(): void {
+  try {
+    if (check(commandsDir()).length) backgroundChanged();
+    // One a poll found ended is said by that poll; a report the network lost goes again.
+    else settle();
+  } catch (e) {
+    logLine("look at the background commands", false, e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** After anything that may change what runs in the background: ends said and reported, watched while any run, kept awake, the mark and the menu. */
+function backgroundChanged(): void {
+  settle();
+  const n = running(commandsDir()).length;
+  if (n && !watch) watch = setInterval(sweep, CHECK_MS);
+  if (!n && watch) {
+    clearInterval(watch);
+    watch = undefined;
+  }
+  keepAwake();
+  mark();
+  deps.refresh();
+}
+
+/** Each one that ended and Jarvis has not taken yet: a notification once (no output; none for one stopped here or as Jarvis asked), and its report. */
+function settle(): void {
+  for (const b of list(commandsDir())) {
+    if (!b.end || b.reported) continue;
+    if (!told.has(b.id)) {
+      told.add(b.id);
+      if (b.end.how !== "stopped" && b.end.how !== "asked") note(`“${short(b.command)}”, run in the background, ended after ${spanOf(b.end.at - b.startedAt)}: ${endWords(b.end)}.`);
+    }
+    void report({ ...b, end: b.end });
+  }
+}
+
+/**
+ * How one ended, to Jarvis, as this Mac. Any answer is final (a 404 too: Jarvis
+ * no longer waits on it), so it is reported; with none (the network, or no
+ * token), it is sent again on connecting and at launch.
+ */
+async function report(b: Ended): Promise<void> {
+  if (sending.has(b.id)) return;
+  sending.add(b.id);
+  try {
+    const res = await toJarvis(commandUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(reportOf(b)) });
+    if (res) markReported(commandsDir(), [b.id]);
+  } finally {
+    sending.delete(b.id);
+  }
 }
 
 /**
@@ -409,7 +579,7 @@ async function build(b: BuildRequest): Promise<void> {
   if (process.platform !== "darwin") return no("Claude Code builds are only on a Mac.");
   building = true;
   working(true);
-  keepAwake(true);
+  keepAwake();
   let paused = 0;
   const beat = setInterval(() => void say(b.id, paused > Date.now() ? { state: "paused", until: paused } : { state: "working" }), BEAT_MS);
   const where = { claude: findClaude(homedir()), home: homedir(), temp: app.getPath("temp") };
@@ -438,8 +608,9 @@ async function build(b: BuildRequest): Promise<void> {
     await say(b.id, "finish" in b ? { state: "done", files: [], left: [{ name: "everything", why: e instanceof Error ? e.message : String(e) }], path: "" } : { state: "said", round, said: e instanceof Error ? e.message : String(e), how: "error" });
   } finally {
     clearInterval(beat);
-    keepAwake(false);
     building = false;
+    awakeUntil = Date.now() + 30 * 60_000;
+    keepAwake();
     working(false);
   }
 }
@@ -489,11 +660,16 @@ async function fetchSource(id: string): Promise<Buffer | null> {
   return res?.ok ? Buffer.from(await res.arrayBuffer()) : null;
 }
 
-/** The banner while Jarvis works here, left out of screenshots, with Stop; and the tray icon's mark. */
+/** The tray icon's mark: while Jarvis works here, in the foreground or the background. */
+function mark(): void {
+  deps.working(busy || building || running(commandsDir()).length > 0);
+}
+
+/** The banner while Jarvis works here in the foreground, left out of screenshots, with Stop; and the tray icon's mark. */
 function working(on: boolean): void {
   // A build keeps them up until it is over, whatever else comes and goes meanwhile.
   on = on || building;
-  deps.working(on);
+  mark();
   clearTimeout(bannerTimer);
   if (!on) {
     bannerTimer = setTimeout(() => banner?.hide(), 1500);
