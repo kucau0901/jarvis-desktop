@@ -68,6 +68,16 @@ What it does, and what it never does:
   minutes at most). When that runs out, or at Stop, what it runs on this Mac is ended; what it started on
   another machine, over `ssh` for example, can go on there, and Jarvis is told to check before running it
   again. It has no keyboard, so it cannot be asked for a password (`sudo` fails).
+- Longer work (an update, a backup, a big copy) Jarvis can run in the background: it starts, and Jarvis
+  answers at once. Up to 3 run at once, never the same command twice at once, for 6 hours each at most.
+  What one prints goes to a log in the app's data folder, kept for a week, and reaches Jarvis only when
+  you ask how it is going. When one ends, a notification here says so, and Jarvis tells you, even with
+  every screen closed. While any run, the menu bar icon shows ● and its menu lists them under *Running
+  for Jarvis*, each with **Stop**; the Stop shortcut ends them too, even with control off, and turning
+  control off does not.
+  Quitting Jarvis asks whether to keep them running (they go on, and Jarvis is told how they ended when
+  it opens again) or to end them. A laptop with its lid closed sleeps, and they pause with it. It needs
+  a Jarvis recent enough to know about it.
 - It works in an app where it is, behind the one you are using or not, so you go on working: a look is
   that app's window, as words and a numbered list of what can be pressed (never a password field's value);
   a press, typing and keys go to that app alone. An app it opens opens behind yours. Only what cannot be
@@ -82,8 +92,9 @@ What it does, and what it never does:
 - It never types, sends keys or presses into a terminal, Script Editor, Automator, Shortcuts, System
   Settings, macOS's password prompts, a password app or Jarvis itself; never into a password field.
 - It opens an app by its name or a web address, never a file.
-- While it works a banner says so at the top of the screen, with **Stop**. <kbd>⌘ Shift Esc</kbd> stops it
-  from anywhere, too, and turns control off until you turn it on again.
+- While it works a banner says so at the top of the screen, with **Stop** (for a command in the
+  background, the menu bar's mark and menu instead). <kbd>⌘ Shift Esc</kbd> stops it from anywhere, too,
+  background commands included, and turns control off until you turn it on again.
 - Everything it did is in the menu → *What Jarvis Did on This Mac…*.
 
 Jarvis itself decides when it may ask: only you, in your own words, never a routine, a job or a bot; and a
