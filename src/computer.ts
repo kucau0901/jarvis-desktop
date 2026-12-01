@@ -30,7 +30,7 @@ import { promisify } from "node:util";
 import { openSecret, sealSecret, type Config } from "./config.ts";
 import { Helper } from "./helper.ts";
 import { collect, findClaude, runRound, stopBuilds, tidyUp } from "./build.ts";
-import { runCommand, stopCommands } from "./run.ts";
+import { ranHow, runCommand, stopCommands } from "./run.ts";
 import { screenshot } from "./screen.ts";
 import { answerOf, backoff, BEAT_MS, buildFileUrl, buildSourceUrl, buildUrl, eventsUrl, gotOf, isMacToken, keyCombo, LOCKED_APP, mayOpen, nearApps, plainName, readBuild, readRequest, REFUSED_APPS, STOP_SHORTCUT, type BuildRequest, type ComputerRequest } from "./rules.ts";
 
@@ -330,7 +330,7 @@ async function handle(r: ComputerRequest): Promise<{ ok: boolean; text: string; 
   if (r.op === "run") {
     const ms = Math.max(1000, r.ms - MARGIN_MS);
     const ran = await runCommand(r.text ?? "", ms);
-    const how = ran.stopped ? "Stopped on the Mac." : ran.timedOut ? `Out of time after ${Math.round(ms / 1000)} s; what it started was ended.` : `Exit code ${ran.code}.`;
+    const how = ranHow(ran, ms);
     return { ok: ran.code === 0, text: `${how}\n${ran.out}` };
   }
   // A locked Mac shows only its lock screen: nothing on it is read or used, though commands still run.

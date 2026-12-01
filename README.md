@@ -64,8 +64,10 @@ still to allow:
 
 What it does, and what it never does:
 
-- A command runs in your login shell, in your home folder, as you, for two minutes at most. It has no
-  keyboard, so it cannot be asked for a password (`sudo` fails).
+- A command runs in your login shell, in your home folder, as you, for as long as Jarvis gives it (five
+  minutes at most). When that runs out, or at Stop, what it runs on this Mac is ended; what it started on
+  another machine, over `ssh` for example, can go on there, and Jarvis is told to check before running it
+  again. It has no keyboard, so it cannot be asked for a password (`sudo` fails).
 - It works in an app where it is, behind the one you are using or not, so you go on working: a look is
   that app's window, as words and a numbered list of what can be pressed (never a password field's value);
   a press, typing and keys go to that app alone. An app it opens opens behind yours. Only what cannot be
