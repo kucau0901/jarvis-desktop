@@ -68,6 +68,10 @@ What it does, and what it never does:
   minutes at most). When that runs out, or at Stop, what it runs on this Mac is ended; what it started on
   another machine, over `ssh` for example, can go on there, and Jarvis is told to check before running it
   again. It has no keyboard, so it cannot be asked for a password (`sudo` fails).
+- A command you pinned in Jarvis's Routines runs here at the time you set there, exactly as you wrote it,
+  like any other command. It meets the same one-at-a-time rule, so it fails as busy while Jarvis is using
+  this Mac for you, and it does not run while this Mac sleeps or control is off; Jarvis tells you when it
+  fails. It needs a Jarvis recent enough to know about it.
 - Longer work (an update, a backup, a big copy) Jarvis can run in the background: it starts, and Jarvis
   answers at once. Up to 3 run at once, never the same command twice at once, for 6 hours each at most.
   What one prints goes to a log in the app's data folder, kept for a week, and reaches Jarvis only when
@@ -97,10 +101,11 @@ What it does, and what it never does:
   background commands included, and turns control off until you turn it on again.
 - Everything it did is in the menu → *What Jarvis Did on This Mac…*.
 
-Jarvis itself decides when it may ask: only you, in your own words, never a routine, a job or a bot; and a
-command only in a turn that has not read someone else's words, such as an email, a web page or the
-screen ([why](https://github.com/kucau0901/jarvis-voice-agent/blob/main/docs/DESIGN.md#the-mac)). Several
-Macs can each be linked; Jarvis asks which when it is not clear.
+Jarvis itself decides when it may ask: only you, in your own words, never a routine, a job or a bot,
+except a command you pinned by hand, run by code with no model at a time you set; and a command only in
+a turn that has not read someone else's words, such as an email, a web page or the screen
+([why](https://github.com/kucau0901/jarvis-voice-agent/blob/main/docs/DESIGN.md#the-mac)). Several Macs
+can each be linked; Jarvis asks which when it is not clear.
 
 Without [signing](#signing), macOS forgets the two permissions at every update, and they need allowing
 again.
