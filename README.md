@@ -68,7 +68,7 @@ What it does, and what it never does:
   minutes at most). When that runs out, or at Stop, what it runs on this Mac is ended; what it started on
   another machine, over `ssh` for example, can go on there, and Jarvis is told to check before running it
   again. It has no keyboard, so it cannot be asked for a password (`sudo` fails).
-- A command you pinned in Jarvis's Routines runs here at the time you set there, exactly as you wrote it,
+- A command you pinned in Jarvis runs here, exactly as it was pinned, at the time you set in its Routines,
   like any other command. It meets the same one-at-a-time rule, so it fails as busy while Jarvis is using
   this Mac for you, and it does not run while this Mac sleeps or control is off; Jarvis tells you when it
   fails. It needs a Jarvis recent enough to know about it.
