@@ -73,7 +73,8 @@ What it does, and what it never does:
   What one prints goes to a log in the app's data folder, kept for a week, and reaches Jarvis only when
   you ask how it is going. When one ends, a notification here says so, and Jarvis tells you, even with
   every screen closed. While any run, the menu bar icon shows ● and its menu lists them under *Running
-  for Jarvis*, each with **Stop**; the Stop shortcut ends them too, and turning control off does not.
+  for Jarvis*, each with **Stop**; the Stop shortcut ends them too, even with control off, and turning
+  control off does not.
   Quitting Jarvis asks whether to keep them running (they go on, and Jarvis is told how they ended when
   it opens again) or to end them. A laptop with its lid closed sleeps, and they pause with it. It needs
   a Jarvis recent enough to know about it.

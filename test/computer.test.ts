@@ -11,6 +11,7 @@ import {
   mayStart,
   pruneOf,
   readProcess,
+  reportAnswer,
   reportOf,
   stateLine,
   type Background,
@@ -345,6 +346,12 @@ test("what Jarvis is told when one ended: its handle, how, a code only for an ex
     assert.deepEqual(Object.keys(r), ["id", "how", "code", "ms"]);
     assert.ok(r.code === null || (Number.isInteger(r.code) && r.code >= 0 && r.code <= 255));
   }
+});
+
+test("a report is taken for good only when Jarvis took it or never will; a revoked Mac is told apart; over its allowance or outside its hours, it goes again", () => {
+  for (const s of [200, 204, 404, 400]) assert.equal(reportAnswer(s), "taken", String(s));
+  assert.equal(reportAnswer(401), "revoked");
+  for (const s of [429, 403, 408, 405]) assert.equal(reportAnswer(s), "again", String(s));
 });
 
 test("where one is, in words, for a poll", () => {

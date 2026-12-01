@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +28,9 @@ async function until(f: () => boolean): Promise<void> {
 const left = (pattern: string) => spawnSync("/usr/bin/pgrep", ["-f", pattern]).status === 0;
 
 test("its output goes to its own log, 0600, and its exit code to its exit file", mac, async () => {
-  const dir = folder();
+  // A folder not made yet, so its 0700 is startBackground's own.
+  const top = folder();
+  const dir = join(top, "commands");
   try {
     const b = startBackground(dir, "c000000000001", "echo out; echo err >&2; exit 3");
     assert.equal(b.reported, false);
@@ -41,6 +43,21 @@ test("its output goes to its own log, 0600, and its exit code to its exit file",
     assert.deepEqual(ended.map((x) => [x.id, x.end?.how, x.end?.code]), [["c000000000001", "exit", 3]]);
     // Recorded once: looking again finds nothing new.
     assert.deepEqual(check(dir), []);
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+test("one found ended late (the app closed, the Mac asleep) ended when its exit file was written, not when it was found", mac, async () => {
+  const dir = folder();
+  try {
+    const b = startBackground(dir, "c00000000000e", "true");
+    await until(() => existsSync(join(dir, "c00000000000e.exit")));
+    const written = statSync(join(dir, "c00000000000e.exit")).mtimeMs;
+    const ended = check(dir, Date.now() + 9 * 3_600_000);
+    assert.equal(ended[0]?.end?.how, "exit");
+    assert.ok(Math.abs((ended[0]?.end?.at ?? 0) - written) < 1000);
+    assert.ok((ended[0]?.end?.at ?? 0) - b.startedAt < 10_000);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -82,10 +99,18 @@ test("a pid that is not the command's is not ours, so nothing ends it", mac, asy
     const b = startBackground(dir, "c000000000004", "sleep 30");
     assert.equal(isOurs(dir, b.pid, "c000000000004"), true);
     assert.equal(isOurs(dir, b.pid, "c000000000005"), false);
-    // The manifest says this Mac's own process is the command: seen as lost, and left alone.
-    writeFileSync(join(dir, "manifest.json"), JSON.stringify([...list(dir), { id: "c000000000005", pid: process.pid, command: "x", startedAt: Date.now(), reported: false }]));
-    const ended = check(dir);
-    assert.deepEqual(ended.map((x) => [x.id, x.end?.how]), [["c000000000005", "lost"]]);
+    // The manifest names a live group whose leader is another process (its pid reused): seen as lost, and left alone.
+    const other = spawn("/bin/sleep", ["34.5"], { detached: true, stdio: "ignore" });
+    try {
+      await until(() => left("sleep 3[4].5"));
+      writeFileSync(join(dir, "manifest.json"), JSON.stringify([...list(dir), { id: "c000000000005", pid: other.pid, command: "x", startedAt: Date.now(), reported: false }]));
+      const ended = check(dir);
+      assert.deepEqual(ended.map((x) => [x.id, x.end?.how]), [["c000000000005", "lost"]]);
+      await pause(300);
+      assert.equal(left("sleep 3[4].5"), true);
+    } finally {
+      other.kill("SIGKILL");
+    }
     assert.ok(await endGroup(b.pid));
   } finally {
     rmSync(dir, { recursive: true, force: true });

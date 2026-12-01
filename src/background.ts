@@ -102,6 +102,15 @@ function exitCodeOf(dir: string, id: string): number | null {
   }
 }
 
+/** When its exit file was written, which is when it ended, though the app may have been closed or the Mac asleep then: `now` if that cannot be read. */
+function exitedAt(dir: string, id: string, now: number): number {
+  try {
+    return Math.min(now, Math.floor(statSync(exitPathOf(dir, id)).mtimeMs));
+  } catch {
+    return now;
+  }
+}
+
 function sizeOf(path: string): number {
   try {
     return statSync(path).size;
@@ -130,11 +139,13 @@ export function check(dir: string, now = Date.now()): Background[] {
   const ended: Background[] = [];
   for (const b of all) {
     if (b.end) continue;
-    const exitCode = exitCodeOf(dir, b.id);
+    let exitCode = exitCodeOf(dir, b.id);
     const live = exitCode === null && alive(b.pid);
+    // Its group gone: its exit file may have come between the two looks, and then it is not lost.
+    if (exitCode === null && !live) exitCode = exitCodeOf(dir, b.id);
     const e = endOf(b, { exitCode, alive: live, ours: live && isOurs(dir, b.pid, b.id), logBytes: sizeOf(logOf(dir, b.id)) }, now);
     if (!e) continue;
-    b.end = { at: now, ...e };
+    b.end = { at: e.how === "exit" ? exitedAt(dir, b.id, now) : now, ...e };
     ended.push(b);
   }
   if (ended.length) save(dir, all);

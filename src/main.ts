@@ -67,8 +67,13 @@ let winOrigin = "";
 let setupWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let quitting = false;
-/** The Mac is logging out, restarting or shutting down: quitting asks nothing then. */
-let leaving = false;
+/**
+ * When the Mac last said it is logging out, restarting or shutting down:
+ * quitting asks nothing for a minute after. Another app may cancel it, and
+ * nothing says so, so it does not hold for later quits.
+ */
+let leavingAt = 0;
+const LEAVING_MS = 60_000;
 /** Why Jarvis could not be opened, shown on the setup screen; empty when it opened. */
 let problem = "";
 let retryTimer: NodeJS.Timeout | undefined;
@@ -105,7 +110,7 @@ function start(): void {
 
   app.on("before-quit", (e) => {
     // Commands Jarvis runs in the background go on past the app, unless its person says to end them (src/computer.ts).
-    const n = quitting || leaving ? 0 : backgroundRunning();
+    const n = quitting || Date.now() - leavingAt < LEAVING_MS ? 0 : backgroundRunning();
     if (n) {
       const choice = dialog.showMessageBoxSync({
         type: "question",
@@ -147,7 +152,7 @@ function start(): void {
     if (mac) {
       // macOS says so before a logout, restart or shutdown, which no question may hold up.
       powerMonitor.on("shutdown", () => {
-        leaving = true;
+        leavingAt = Date.now();
       });
       initComputer({
         config: () => config,

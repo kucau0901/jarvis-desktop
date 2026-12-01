@@ -22,7 +22,8 @@
  * notification says so (no output) and this Mac tells Jarvis by its own
  * request, once. While any run, the menu bar's mark shows, with a menu to stop
  * each; the banner stays for what Jarvis does in the foreground. Stop ends
- * them too; turning control off from the menu does not.
+ * them too, and its shortcut is held while any run, control on or off;
+ * turning control off from the menu does not end them.
  *
  * What it will not do is the app's own rules (rules.ts), checked here and by
  * the helper at the moment it acts: no typing, keys or presses into a
@@ -42,7 +43,7 @@ import { check, list, markReported, pollOf, prune, running, startBackground, sto
 import { collect, findClaude, runRound, stopBuilds, tidyUp } from "./build.ts";
 import { ranHow, runCommand, stopCommands } from "./run.ts";
 import { screenshot } from "./screen.ts";
-import { answerOf, backoff, BEAT_MS, buildFileUrl, buildSourceUrl, buildUrl, CHECK_MS, commandUrl, endWords, eventsUrl, gotOf, helloOf, isMacToken, keyCombo, LOCKED_APP, mayOpen, mayStart, nearApps, plainName, POLL_MARGIN_MS, readBuild, readProcess, readRequest, REFUSED_APPS, reportOf, spanOf, STOP_SHORTCUT, type BuildRequest, type ComputerRequest, type Ended, type ProcessRequest } from "./rules.ts";
+import { answerOf, backoff, BEAT_MS, buildFileUrl, buildSourceUrl, buildUrl, CHECK_MS, commandUrl, endWords, eventsUrl, gotOf, helloOf, isMacToken, keyCombo, LOCKED_APP, mayOpen, mayStart, nearApps, plainName, POLL_MARGIN_MS, readBuild, readProcess, readRequest, REFUSED_APPS, reportAnswer, reportOf, spanOf, STOP_SHORTCUT, type BuildRequest, type ComputerRequest, type Ended, type ProcessRequest } from "./rules.ts";
 
 const exec = promisify(execFile);
 
@@ -75,6 +76,8 @@ let retry: NodeJS.Timeout | undefined;
 let ping: NodeJS.Timeout | undefined;
 let linking: NodeJS.Timeout | undefined;
 let busy = false;
+/** Stop was pressed: from then until the socket is closed, nothing new is taken. */
+let stopping = false;
 /** A round of a Claude Code build running here, or what it made being sent back (src/build.ts): one at a time, beside what else Jarvis asks. */
 let building = false;
 /** Kept awake a while after a round, for the job's answer to come. */
@@ -85,6 +88,8 @@ let awake: number | null = null;
 let watch: NodeJS.Timeout | undefined;
 const told = new Set<string>();
 const sending = new Set<string>();
+/** Reports Jarvis said to send again later (over this Mac's allowance, outside its hours): sent on connecting, not at every look. */
+const held = new Set<string>();
 let banner: BrowserWindow | null = null;
 let bannerTimer: NodeJS.Timeout | undefined;
 
@@ -135,6 +140,8 @@ export function initComputer(d: ComputerDeps): void {
   // What ran in the background while the app was closed: how each ended (its exit file, or lost), said and
   // reported; those still running watched again from their own start, so their six hours still hold.
   try {
+    // Those found ended before this launch had their notification then; only what check() finds now has one.
+    for (const b of list(commandsDir())) if (b.end) told.add(b.id);
     check(commandsDir());
     prune(commandsDir());
   } catch (e) {
@@ -188,7 +195,7 @@ function turnOn(asked = false): void {
   if (asked) systemPreferences.isTrustedAccessibilityClient(true);
   if (c.computer && openSecret(c.computer)) {
     if (!c.computerOn) deps.save({ ...c, computerOn: true });
-    globalShortcut.register(STOP_SHORTCUT, () => void stop());
+    armStop();
     return connect();
   }
   const page = deps.page();
@@ -236,24 +243,58 @@ function turnOff(): void {
 
 /** Stop, from the banner or the shortcut: what runs ends, background commands too, and control is off until turned on again. */
 async function stop(): Promise<void> {
-  stopCommands();
-  stopBuilds();
-  helper.restart();
-  const ending = endBackground();
-  // What was running answers that it was stopped before the socket closes, so Jarvis is not left waiting.
-  for (let i = 0; i < 40 && busy; i++) await pause(50);
-  const left = await ending;
-  turnOff();
+  if (stopping) return;
+  stopping = true;
+  let left: string[];
+  try {
+    stopCommands();
+    stopBuilds();
+    helper.restart();
+    const ending = endBackground();
+    // What was running answers that it was stopped before the socket closes, so Jarvis is not left waiting.
+    for (let i = 0; i < 40 && busy; i++) await pause(50);
+    left = await ending;
+    turnOff();
+  } finally {
+    stopping = false;
+  }
   note(`Stopped.${left.length ? ` These could not be ended: ${left.map((c) => `“${short(c)}”`).join(", ")}.` : ""} Jarvis can't use this Mac until you turn it on again in the menu bar.`);
 }
 
 function close(): void {
   clearTimeout(retry);
   clearInterval(ping);
-  globalShortcut.unregister(STOP_SHORTCUT);
+  armStop();
   const s = socket;
   socket = null;
   s?.close();
+}
+
+/** The Stop shortcut is held while control is on, and while anything runs in the background for Jarvis, so it ends them with control off too. */
+function armStop(): void {
+  const want = !!deps.config()?.computerOn || running(commandsDir()).length > 0;
+  if (want && !globalShortcut.isRegistered(STOP_SHORTCUT)) globalShortcut.register(STOP_SHORTCUT, () => void stop());
+  if (!want && globalShortcut.isRegistered(STOP_SHORTCUT)) globalShortcut.unregister(STOP_SHORTCUT);
+}
+
+/**
+ * This Mac's device was revoked in Jarvis (its socket closed with 4001, or a
+ * report answered 401): its token goes and control is off; with no token
+ * left, nothing could tell Jarvis how a background command ended, so they are
+ * ended now, and its person is told.
+ */
+function revoked(): void {
+  const now = deps.config();
+  if (!now?.computer) return;
+  deps.save({ ...now, computer: "", computerOn: false });
+  close();
+  set("off");
+  const had = running(commandsDir()).length;
+  void endBackground().then((left) => {
+    markReported(commandsDir(), list(commandsDir()).filter((b) => b.end && !b.reported).map((b) => b.id));
+    const ended = had ? ` What it ran in the background here ${left.length ? `was ended, but for ${left.map((c) => `“${short(c)}”`).join(", ")}` : "was ended"}.` : "";
+    note(`This Mac was unlinked in Jarvis.${ended} Turn control on again to link it anew.`);
+  });
 }
 
 function reconnectNow(): void {
@@ -283,6 +324,7 @@ function connect(): void {
     ws.send(helloOf());
     attempt = 0;
     set("on");
+    held.clear();
     settle();
   };
   ws.onmessage = (e) => {
@@ -293,19 +335,7 @@ function connect(): void {
     socket = null;
     clearInterval(ping);
     // 4001: this Mac's device was revoked in Jarvis.
-    if (e.code === 4001) {
-      const now = deps.config();
-      if (now) deps.save({ ...now, computer: "", computerOn: false });
-      close();
-      set("off");
-      // With no token left, nothing could tell Jarvis how a background command ended: they are ended now.
-      const had = running(commandsDir()).length;
-      return void endBackground().then((left) => {
-        markReported(commandsDir(), list(commandsDir()).filter((b) => b.end && !b.reported).map((b) => b.id));
-        const ended = had ? ` What it ran in the background here ${left.length ? `was ended, but for ${left.map((c) => `“${short(c)}”`).join(", ")}` : "was ended"}.` : "";
-        note(`This Mac was unlinked in Jarvis.${ended} Turn control on again to link it anew.`);
-      });
-    }
+    if (e.code === 4001) return revoked();
     if (!deps.config()?.computerOn) return set("off");
     set("connecting");
     retry = setTimeout(connect, backoff(attempt++));
@@ -315,12 +345,15 @@ function connect(): void {
   }, 25_000);
 }
 
-/** One message from Jarvis: only a request for this Mac is ours (alerts and the rest go by). */
+const STOPPED = "Its person pressed Stop on this Mac: Jarvis can't use it until they turn it on again.";
+
+/** One message from Jarvis: only a request for this Mac is ours (alerts and the rest go by); none once Stop is pressed. */
 async function take(ws: WebSocket, raw: string): Promise<void> {
   if (!raw.startsWith('{"type":"computer.do"')) return;
   // A build: got at once, what came of it later, by its own request.
   const b = readBuild(raw);
   if (b) {
+    if (stopping) return;
     ws.send(gotOf(b.id));
     return build(b);
   }
@@ -328,11 +361,13 @@ async function take(ws: WebSocket, raw: string): Promise<void> {
   const p = readProcess(raw);
   if (p) {
     ws.send(gotOf(p.id));
+    if (stopping) return ws.send(answerOf(p.id, false, STOPPED));
     return processReq(ws, p);
   }
   const r = readRequest(raw);
   if (!r) return;
   ws.send(gotOf(r.id));
+  if (stopping) return ws.send(answerOf(r.id, false, STOPPED));
   if (busy) return ws.send(answerOf(r.id, false, "This Mac is busy with something else Jarvis asked: try again in a moment."));
   busy = true;
   working(true);
@@ -530,6 +565,7 @@ function backgroundChanged(): void {
     watch = undefined;
   }
   keepAwake();
+  armStop();
   mark();
   deps.refresh();
 }
@@ -542,21 +578,28 @@ function settle(): void {
       told.add(b.id);
       if (b.end.how !== "stopped" && b.end.how !== "asked") note(`“${short(b.command)}”, run in the background, ended after ${spanOf(b.end.at - b.startedAt)}: ${endWords(b.end)}.`);
     }
-    void report({ ...b, end: b.end });
+    if (!held.has(b.id)) void report({ ...b, end: b.end });
   }
 }
 
 /**
- * How one ended, to Jarvis, as this Mac. Any answer is final (a 404 too: Jarvis
- * no longer waits on it), so it is reported; with none (the network, or no
- * token), it is sent again on connecting and at launch.
+ * How one ended, to Jarvis, as this Mac. Reported once Jarvis took it or never
+ * will (reportAnswer); a 401 is this Mac revoked. With no answer (the
+ * network) it is sent again while any run, on connecting and at launch; told
+ * to try again (over its allowance, outside its hours), only on connecting and
+ * at launch. With no token at all (the address changed) it never can be: a new
+ * link is another device.
  */
 async function report(b: Ended): Promise<void> {
   if (sending.has(b.id)) return;
+  if (!deps.config()?.computer) return markReported(commandsDir(), [b.id]);
   sending.add(b.id);
   try {
     const res = await toJarvis(commandUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(reportOf(b)) });
-    if (res) markReported(commandsDir(), [b.id]);
+    const answer = res ? reportAnswer(res.status) : "again";
+    if (answer === "taken") markReported(commandsDir(), [b.id]);
+    if (answer === "revoked") revoked();
+    if (answer === "again" && res) held.add(b.id);
   } finally {
     sending.delete(b.id);
   }

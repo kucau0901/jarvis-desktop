@@ -292,6 +292,17 @@ export function reportOf(b: Ended): { id: string; how: EndHow; code: number | nu
   return { id: b.id, how: b.end.how, code: b.end.how === "exit" ? b.end.code : null, ms: Math.max(0, b.end.at - b.startedAt) };
 }
 
+/**
+ * What Jarvis's answer to a report means: "taken" for good (2xx; 404, no
+ * longer waited on; 400, never will be); "revoked", this Mac's token no longer
+ * counts (401); else "again", sent once more later (429 over its allowance,
+ * 403 outside its hours, and the rest).
+ */
+export function reportAnswer(status: number): "taken" | "revoked" | "again" {
+  if (status === 401) return "revoked";
+  return (status >= 200 && status < 300) || status === 404 || status === 400 ? "taken" : "again";
+}
+
 /** A while, in words: "40 s", "12 min", "2 h 5 min". */
 export function spanOf(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
