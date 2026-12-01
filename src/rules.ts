@@ -208,9 +208,12 @@ const PROCESS_ACTS: readonly ProcessAct[] = ["start", "poll", "stop"];
 /** A background command's handle, as Jarvis makes them: nothing else, so its log and exit file stay in the commands folder. */
 export const HANDLE = /^c[0-9a-f]{12}$/;
 
+/** A request carrying the longest command (10,000 characters) however much of it JSON escapes, with room to spare. */
+const PROCESS_RAW_MAX = 70_000;
+
 /** A background command's request as Jarvis sends it; anything else is not one. */
 export function readProcess(raw: unknown): ProcessRequest | null {
-  if (typeof raw !== "string" || raw.length > 20_000) return null;
+  if (typeof raw !== "string" || raw.length > PROCESS_RAW_MAX) return null;
   let m: Record<string, unknown>;
   try {
     m = JSON.parse(raw) as Record<string, unknown>;

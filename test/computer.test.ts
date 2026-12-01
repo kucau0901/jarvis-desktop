@@ -280,6 +280,11 @@ test("a background command's request as Jarvis sends it is read: to start, to po
   assert.deepEqual(readProcess(proc({ act: "start", text: "tar czf backup.tgz Documents", ms: 15_000 })), { id: "a1b2-c3", act: "start", handle: "c0123456789ab", text: "tar czf backup.tgz Documents", ms: 15_000 });
   assert.deepEqual(readProcess(proc()), { id: "a1b2-c3", act: "poll", handle: "c0123456789ab", text: null, ms: 75_000 });
   assert.equal(readProcess(proc({ act: "stop", ms: 20_000 }))?.act, "stop");
+  // The longest a command may be, all of it what JSON escapes, is read, so Jarvis is never left waiting on silence.
+  const escaped = '"\\\n\t'.repeat(2_500);
+  assert.equal(escaped.length, 10_000);
+  assert.equal(readProcess(proc({ act: "start", text: escaped, ms: 15_000 }))?.text, escaped);
+  assert.equal(readProcess(proc({ act: "start", text: `${escaped}x`, ms: 15_000 })), null);
   // And it is no look, act, command or build.
   assert.equal(readRequest(proc()), null);
   assert.equal(readBuild(proc()), null);
