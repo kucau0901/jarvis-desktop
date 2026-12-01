@@ -186,6 +186,150 @@ export function readRequest(raw: unknown): ComputerRequest | null {
   return { id: m.id, op, act, element, text, picture: m.picture, ms };
 }
 
+/* ---- Background commands (src/background.ts) ------------------------------ */
+
+/**
+ * A command Jarvis runs here in the background (jarvis-voice-agent
+ * lib/mac-commands.ts): started under a handle Jarvis made, and answered at
+ * once; how it goes (a poll, answered when it ends or after `ms` less
+ * POLL_MARGIN_MS, with the end of its log); or stopped. When it ends, this Mac
+ * says so by its own request (commandUrl), once.
+ */
+export type ProcessAct = "start" | "poll" | "stop";
+export interface ProcessRequest {
+  id: string;
+  act: ProcessAct;
+  handle: string;
+  text: string | null;
+  ms: number;
+}
+
+const PROCESS_ACTS: readonly ProcessAct[] = ["start", "poll", "stop"];
+/** A background command's handle, as Jarvis makes them: nothing else, so its log and exit file stay in the commands folder. */
+export const HANDLE = /^c[0-9a-f]{12}$/;
+
+/** A background command's request as Jarvis sends it; anything else is not one. */
+export function readProcess(raw: unknown): ProcessRequest | null {
+  if (typeof raw !== "string" || raw.length > 20_000) return null;
+  let m: Record<string, unknown>;
+  try {
+    m = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (!m || m.type !== "computer.do" || m.op !== "process" || typeof m.id !== "string" || !/^[\w-]{1,64}$/.test(m.id)) return null;
+  const act = PROCESS_ACTS.find((a) => a === m.act);
+  const handle = typeof m.handle === "string" && HANDLE.test(m.handle) ? m.handle : null;
+  const ms = typeof m.ms === "number" && m.ms >= 1000 && m.ms <= 300_000 ? m.ms : null;
+  if (!act || !handle || ms === null) return null;
+  if (act === "start") {
+    if (typeof m.text !== "string" || !m.text.trim() || m.text.length > 10_000) return null;
+    return { id: m.id, act, handle, text: m.text, ms };
+  }
+  return m.text === null ? { id: m.id, act, handle, text: null, ms } : null;
+}
+
+/** At most this many run at once. */
+export const MAX_BACKGROUND = 3;
+/** One runs this long at most, and its log grows this big at most: then it is ended. */
+export const BACKGROUND_MAX_MS = 6 * 3_600_000;
+export const LOG_MAX_BYTES = 200 * 1024 * 1024;
+/** One that ended, once Jarvis was told, is kept this long, its log with it, for a poll. */
+export const LOG_KEEP_MS = 7 * 24 * 3_600_000;
+/** How often those running are looked at. */
+export const CHECK_MS = 15_000;
+/** How long one has to end after SIGTERM, before SIGKILL. */
+export const TERM_MS = 5_000;
+/** Kept back from a poll's time, for the answer to travel. */
+export const POLL_MARGIN_MS = 15_000;
+
+/** What this Mac says it can do, on connecting: a Mac that never says it is never sent a background command. */
+export const helloOf = (): string => JSON.stringify({ type: "computer.hello", can: ["process"] });
+
+export type EndHow = "exit" | "stopped" | "asked" | "cap" | "lost";
+
+/**
+ * One background command, as the manifest keeps it. `end`, once it ended:
+ * "exit" with its code (from its exit file); "stopped" here (Stop, the menu,
+ * quitting); "asked" by Jarvis; "cap", out of time or of log; "lost", gone
+ * with no exit file (it ended while the app was closed, or from outside).
+ * `reported` once Jarvis took the report, or never can.
+ */
+export interface Background {
+  id: string;
+  pid: number;
+  command: string;
+  startedAt: number;
+  end?: { at: number; how: EndHow; code: number | null };
+  reported: boolean;
+}
+export type Ended = Background & { end: NonNullable<Background["end"]> };
+
+/** Why another may not start now, or null: three running already, or the same command running. */
+export function mayStart(list: readonly Background[], text: string): string | null {
+  const running = list.filter((b) => !b.end);
+  if (running.length >= MAX_BACKGROUND) return `${MAX_BACKGROUND} commands already run in the background on this Mac: wait for one to end, or stop one.`;
+  const same = running.find((b) => b.command === text);
+  if (same) return `The same command already runs in the background on this Mac (${same.id}): poll it, or stop it first.`;
+  return null;
+}
+
+/**
+ * What has happened to a running one, from what was seen of it: its exit
+ * file wins; gone, or a process that is not this command (its pid reused), is
+ * lost, and never ended from here; past its time or its log's size, it is to
+ * be ended. Null while it runs.
+ */
+export function endOf(b: Background, seen: { exitCode: number | null; alive: boolean; ours: boolean; logBytes: number }, now: number): { how: EndHow; code: number | null } | null {
+  if (seen.exitCode !== null) return { how: "exit", code: seen.exitCode };
+  if (!seen.alive || !seen.ours) return { how: "lost", code: null };
+  if (now > b.startedAt + BACKGROUND_MAX_MS || seen.logBytes > LOG_MAX_BYTES) return { how: "cap", code: null };
+  return null;
+}
+
+/** What Jarvis is told when one ended (POST commandUrl): a code only for an exit. */
+export function reportOf(b: Ended): { id: string; how: EndHow; code: number | null; ms: number } {
+  return { id: b.id, how: b.end.how, code: b.end.how === "exit" ? b.end.code : null, ms: Math.max(0, b.end.at - b.startedAt) };
+}
+
+/** A while, in words: "40 s", "12 min", "2 h 5 min". */
+export function spanOf(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s} s`;
+  const min = Math.floor(s / 60);
+  if (min < 60) return `${min} min`;
+  return `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
+}
+
+/** How one ended, in words. */
+export function endWords(end: NonNullable<Background["end"]>): string {
+  const elsewhere = "what it started on another machine (over ssh, say) or what detached itself may still be running: check before running it again";
+  switch (end.how) {
+    case "exit":
+      return `exit code ${end.code ?? "unknown"}`;
+    case "stopped":
+      return `stopped on this Mac; ${elsewhere}`;
+    case "asked":
+      return `stopped as Jarvis asked; ${elsewhere}`;
+    case "cap":
+      return `it ran ${BACKGROUND_MAX_MS / 3_600_000} hours, or printed ${LOG_MAX_BYTES / 1024 / 1024} MB, and was ended; ${elsewhere}`;
+    case "lost":
+      return "it ended while the Jarvis app was closed, or was ended from outside: how is not known";
+  }
+}
+
+/** Where one is, in words, for a poll. */
+export function stateLine(b: Background, now: number): string {
+  if (!b.end) return `Still running, for ${spanOf(now - b.startedAt)}.`;
+  return `Ended ${spanOf(now - b.end.at)} ago, after ${spanOf(b.end.at - b.startedAt)}: ${endWords(b.end)}.`;
+}
+
+/** What is kept, and the handles that go, with their logs: ended, Jarvis told, over a week ago. */
+export function pruneOf(list: readonly Background[], now: number): { keep: Background[]; gone: string[] } {
+  const old = (b: Background) => b.reported && !!b.end && now - b.end.at > LOG_KEEP_MS;
+  return { keep: list.filter((b) => !old(b)), gone: list.filter(old).map((b) => b.id) };
+}
+
 /**
  * The apps Jarvis never types, sends keys or presses into, checked by the helper
  * at that moment. Not a list of forbidden commands: commands go through `run`,
@@ -496,6 +640,8 @@ export const buildSourceUrl = (origin: string, id: string): string => {
   u.searchParams.set("id", id);
   return u.href;
 };
+/** Where this Mac says a background command ended: the same Jarvis, by its own request. */
+export const commandUrl = (origin: string): string => new URL("/api/v1/computer/command", origin).href;
 
 /** A name as people say it: letters and digits only, any case ("chatpad" is Chat Pad; marks some names carry unseen go). */
 export const plainName = (s: string): string => s.normalize("NFKC").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();

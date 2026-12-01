@@ -3,6 +3,17 @@ import assert from "node:assert/strict";
 import {
   answerOf,
   backoff,
+  BACKGROUND_MAX_MS,
+  commandUrl,
+  endOf,
+  helloOf,
+  LOG_MAX_BYTES,
+  mayStart,
+  pruneOf,
+  readProcess,
+  reportOf,
+  stateLine,
+  type Background,
   BUILD_FILE_MAX,
   BUILD_RULES,
   PACKAGE_HOSTS,
@@ -259,4 +270,103 @@ test("a build's requests go to the same Jarvis", () => {
   assert.equal(buildUrl("http://localhost:8787/"), "http://localhost:8787/api/v1/computer/build");
   assert.equal(buildFileUrl("https://jarvis.example.com", "jabc12345.0123456789abcdef", "out/bakery app.apk"), "https://jarvis.example.com/api/v1/computer/build/file?id=jabc12345.0123456789abcdef&name=out%2Fbakery+app.apk");
   assert.equal(buildSourceUrl("https://jarvis.example.com", "jabc12345.0123456789abcdef"), "https://jarvis.example.com/api/v1/computer/build/source?id=jabc12345.0123456789abcdef");
+});
+
+const proc = (more: Record<string, unknown> = {}) =>
+  JSON.stringify({ type: "computer.do", id: "a1b2-c3", op: "process", act: "poll", handle: "c0123456789ab", text: null, ms: 75_000, ...more });
+
+test("a background command's request as Jarvis sends it is read: to start, to poll, to stop", () => {
+  assert.deepEqual(readProcess(proc({ act: "start", text: "tar czf backup.tgz Documents", ms: 15_000 })), { id: "a1b2-c3", act: "start", handle: "c0123456789ab", text: "tar czf backup.tgz Documents", ms: 15_000 });
+  assert.deepEqual(readProcess(proc()), { id: "a1b2-c3", act: "poll", handle: "c0123456789ab", text: null, ms: 75_000 });
+  assert.equal(readProcess(proc({ act: "stop", ms: 20_000 }))?.act, "stop");
+  // And it is no look, act, command or build.
+  assert.equal(readRequest(proc()), null);
+  assert.equal(readBuild(proc()), null);
+});
+
+test("anything else is not a background command: a handle that is not one, or reaches out of its folder; text on a poll; none to start; ms out of range", () => {
+  for (const bad of [
+    proc({ handle: "../c012345678" }),
+    proc({ handle: "c0123456789ab/../../x" }),
+    proc({ handle: "c0123456789AB" }),
+    proc({ handle: "c0123456789a" }),
+    proc({ handle: "j0123456789ab" }),
+    proc({ handle: null }),
+    proc({ text: "ls" }),
+    proc({ act: "stop", text: "ls" }),
+    proc({ act: "start" }),
+    proc({ act: "start", text: "  " }),
+    proc({ act: "start", text: "x".repeat(10_001) }),
+    proc({ act: "list" }),
+    proc({ ms: 999 }),
+    proc({ ms: 300_001 }),
+    proc({ ms: "75000" }),
+    proc({ id: "has spaces" }),
+    proc({ op: "run", act: "start", text: "ls" }),
+    proc({ op: "run", text: "ls", act: null, element: null, picture: false }),
+    "not json",
+  ]) {
+    assert.equal(readProcess(bad), null, bad.slice(0, 120));
+  }
+});
+
+const bg = (more: Partial<Background> = {}): Background => ({ id: "c0123456789ab", pid: 4242, command: "sleep 100", startedAt: 1_000_000, reported: false, ...more });
+
+test("three at once at most, and never the same command twice at once", () => {
+  const three = [bg({ id: "c000000000001", command: "a" }), bg({ id: "c000000000002", command: "b" }), bg({ id: "c000000000003", command: "c" })];
+  assert.equal(mayStart(three.slice(0, 2), "d"), null);
+  assert.match(String(mayStart(three, "d")), /^3 commands already run/);
+  assert.match(String(mayStart(three.slice(0, 2), "b")), /same command already runs .*c000000000002/);
+  // Those that ended do not count.
+  const ended = three.map((b) => ({ ...b, end: { at: 2_000_000, how: "exit" as const, code: 0 } }));
+  assert.equal(mayStart(ended, "a"), null);
+});
+
+test("what has happened to one: its exit file wins; gone, or a pid that is not ours, is lost and never ended; past 6 h or 200 MB of log, ended", () => {
+  const seen = { exitCode: null, alive: true, ours: true, logBytes: 10 };
+  const now = 1_000_000 + 60_000;
+  assert.equal(endOf(bg(), seen, now), null);
+  assert.deepEqual(endOf(bg(), { ...seen, exitCode: 3 }, now), { how: "exit", code: 3 });
+  assert.deepEqual(endOf(bg(), { ...seen, exitCode: 0, alive: false, ours: false }, now + BACKGROUND_MAX_MS), { how: "exit", code: 0 });
+  assert.deepEqual(endOf(bg(), { ...seen, alive: false, ours: false }, now), { how: "lost", code: null });
+  // A live pid whose command line is not this one's: someone else's process, reported lost, so nothing ends it.
+  assert.deepEqual(endOf(bg(), { ...seen, ours: false }, now + BACKGROUND_MAX_MS), { how: "lost", code: null });
+  assert.equal(endOf(bg(), seen, 1_000_000 + BACKGROUND_MAX_MS), null);
+  assert.deepEqual(endOf(bg(), seen, 1_000_000 + BACKGROUND_MAX_MS + 1), { how: "cap", code: null });
+  assert.deepEqual(endOf(bg(), { ...seen, logBytes: LOG_MAX_BYTES + 1 }, now), { how: "cap", code: null });
+});
+
+test("what Jarvis is told when one ended: its handle, how, a code only for an exit, and how long it ran", () => {
+  assert.deepEqual(reportOf({ ...bg(), end: { at: 1_090_000, how: "exit", code: 2 } }), { id: "c0123456789ab", how: "exit", code: 2, ms: 90_000 });
+  assert.deepEqual(reportOf({ ...bg(), end: { at: 1_090_000, how: "cap", code: null } }), { id: "c0123456789ab", how: "cap", code: null, ms: 90_000 });
+  assert.deepEqual(reportOf({ ...bg(), end: { at: 900_000, how: "lost", code: 1 } }), { id: "c0123456789ab", how: "lost", code: null, ms: 0 });
+  for (const how of ["exit", "stopped", "asked", "cap", "lost"] as const) {
+    const r = reportOf({ ...bg(), end: { at: 1_500_000, how, code: how === "exit" ? 255 : null } });
+    assert.deepEqual(Object.keys(r), ["id", "how", "code", "ms"]);
+    assert.ok(r.code === null || (Number.isInteger(r.code) && r.code >= 0 && r.code <= 255));
+  }
+});
+
+test("where one is, in words, for a poll", () => {
+  assert.equal(stateLine(bg(), 1_000_000 + 125_000), "Still running, for 2 min.");
+  assert.equal(stateLine({ ...bg(), end: { at: 1_000_000 + 3_900_000, how: "exit", code: 0 } }, 1_000_000 + 3_940_000), "Ended 40 s ago, after 1 h 5 min: exit code 0.");
+  assert.match(stateLine({ ...bg(), end: { at: 1_000_000, how: "asked", code: null } }, 1_000_000), /stopped as Jarvis asked; .*check before running it again/);
+  assert.match(stateLine({ ...bg(), end: { at: 1_000_000, how: "lost", code: null } }, 1_000_000), /how is not known/);
+});
+
+test("ended ones go, with their logs, a week after Jarvis was told; never one still running or not yet reported", () => {
+  const week = 7 * 24 * 3_600_000;
+  const end = { at: 1_000_000, how: "exit" as const, code: 0 };
+  const list = [bg({ id: "c000000000001", end, reported: true }), bg({ id: "c000000000002", end, reported: false }), bg({ id: "c000000000003" }), bg({ id: "c000000000004", end: { ...end, at: 2_000_000 }, reported: true })];
+  const p = pruneOf(list, 1_000_000 + week + 1);
+  assert.deepEqual(p.gone, ["c000000000001"]);
+  assert.deepEqual(p.keep.map((b) => b.id), ["c000000000002", "c000000000003", "c000000000004"]);
+  assert.deepEqual(pruneOf(list, 1_000_000 + week).gone, []);
+});
+
+test("what this Mac says it can do, and where it says a background command ended: the same Jarvis", () => {
+  assert.ok(helloOf().startsWith('{"type":"computer.hello"'));
+  assert.deepEqual(JSON.parse(helloOf()), { type: "computer.hello", can: ["process"] });
+  assert.equal(commandUrl("https://jarvis.example.com"), "https://jarvis.example.com/api/v1/computer/command");
+  assert.equal(commandUrl("http://localhost:8787/"), "http://localhost:8787/api/v1/computer/command");
 });
