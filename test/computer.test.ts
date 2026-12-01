@@ -39,6 +39,7 @@ const req = (more: Record<string, unknown> = {}) =>
 test("a request as Jarvis sends it is read", () => {
   assert.deepEqual(readRequest(req()), { id: "a1b2-c3", op: "look", act: null, element: null, text: null, picture: false, ms: 15_000 });
   assert.equal(readRequest(req({ op: "run", text: "df -h", ms: 120_000 }))?.text, "df -h");
+  assert.equal(readRequest(req({ op: "run", text: "df -h", ms: 300_000 }))?.ms, 300_000);
   assert.equal(readRequest(req({ op: "do", act: "press", element: 3 }))?.element, 3);
   assert.equal(readRequest(req({ text: "Spotify" }))?.text, "Spotify");
   assert.equal(readRequest(req({ op: "do", act: "front" }))?.act, "front");
@@ -57,6 +58,7 @@ test("anything else is not done", () => {
     req({ text: 42 }),
     req({ text: "x".repeat(10_001) }),
     req({ picture: "yes" }),
+    req({ ms: 300_001 }),
     req({ ms: 999_999 }),
     req({ ms: 10 }),
   ]) {
