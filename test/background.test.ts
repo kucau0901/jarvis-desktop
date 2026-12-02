@@ -27,6 +27,9 @@ async function until(f: () => boolean): Promise<void> {
 /** Whether anything runs whose command line has `pattern` (pgrep's own does not match it). */
 const left = (pattern: string) => spawnSync("/usr/bin/pgrep", ["-f", pattern]).status === 0;
 
+/** How many `sleep <seconds>` run: the sleeps themselves, not the shells whose command lines name them. */
+const sleeps = (seconds: string) => (spawnSync("/usr/bin/pgrep", ["-f", `^sleep ${seconds}$`], { encoding: "utf8" }).stdout.match(/\d+/g) ?? []).length;
+
 test("its output goes to its own log, 0600, and its exit code to its exit file", mac, async () => {
   // A folder not made yet, so its 0700 is startBackground's own.
   const top = folder();
@@ -121,7 +124,8 @@ test("out of time, its whole group is ended, what it put in the background too, 
   const dir = folder();
   try {
     startBackground(dir, "c000000000006", "trap 'echo got TERM; exit 143' TERM; sleep 32.5 & sleep 32.5 & wait");
-    await until(() => left("sleep 3[2].5"));
+    // Both sleeps, so the trap is set: the shells' own command lines name them before their login shell has run it.
+    await until(() => sleeps("32\\.5") === 2);
     const ended = check(dir, Date.now() + 7 * 3_600_000);
     assert.deepEqual(ended.map((x) => x.end?.how), ["cap"]);
     await until(() => !left("sleep 3[2].5"));
