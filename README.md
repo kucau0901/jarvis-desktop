@@ -26,11 +26,11 @@ Download the newest `.dmg` (Mac) or `.exe` (Windows) from
 
 The Mac app is for Apple silicon (M1 or later). 0.4.1 was the last version for a Mac with an Intel processor.
 
-The apps aren't signed by Apple or Microsoft yet, so the first open needs one extra step:
-
-- **Mac.** Open the `.dmg`, drag Jarvis to Applications and open it. When macOS says it can't check it,
-  go to System Settings → Privacy & Security, find the note about Jarvis, and choose **Open Anyway**.
-- **Windows.** When SmartScreen says it protected your PC, choose **More info**, then **Run anyway**.
+- **Mac.** Open the `.dmg`, drag Jarvis to Applications and open it. Since 0.4.1 it is signed with an Apple
+  Developer ID and notarized. Coming from 0.4.0 or older, allow Accessibility and Screen Recording once more
+  if Jarvis uses your Mac: macOS sees the signed app as a new one. Later updates keep them.
+- **Windows.** The app isn't signed yet: when SmartScreen says it protected your PC, choose **More info**,
+  then **Run anyway**.
 
 Updates are manual for now: download the new version and install it over the old one. Your sign-in is kept.
 
