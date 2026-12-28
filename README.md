@@ -24,11 +24,13 @@ The notifications and the talk shortcut need a Jarvis recent enough to know abou
 Download the newest `.dmg` (Mac) or `.exe` (Windows) from
 [Releases](https://github.com/kucau0901/jarvis-desktop/releases).
 
-The apps aren't signed by Apple or Microsoft yet, so the first open needs one extra step:
+The Mac app is for Apple silicon (M1 or later). 0.4.1 was the last version for a Mac with an Intel processor.
 
-- **Mac.** Open the `.dmg`, drag Jarvis to Applications and open it. When macOS says it can't check it,
-  go to System Settings → Privacy & Security, find the note about Jarvis, and choose **Open Anyway**.
-- **Windows.** When SmartScreen says it protected your PC, choose **More info**, then **Run anyway**.
+- **Mac.** Open the `.dmg`, drag Jarvis to Applications and open it. Since 0.4.1 it is signed with an Apple
+  Developer ID and notarized. Coming from 0.4.0 or older, allow Accessibility and Screen Recording once more
+  if Jarvis uses your Mac: macOS sees the signed app as a new one. Later updates keep them.
+- **Windows.** The app isn't signed yet: when SmartScreen says it protected your PC, choose **More info**,
+  then **Run anyway**.
 
 Updates are manual for now: download the new version and install it over the old one. Your sign-in is kept.
 
@@ -146,8 +148,8 @@ found; **only your tap there starts the build**. Claude Code must be installed h
 
 ## Build it yourself
 
-Needs Node 24, and on a Mac the Xcode command line tools, for the helper that reads and uses other apps
-(`native/jarvis-control.swift`, built by `scripts/native.mjs` into `build/native/`).
+Needs Node 24, and on a Mac (Apple silicon) the Xcode command line tools, for the helper that reads and
+uses other apps (`native/jarvis-control.swift`, built by `scripts/native.mjs` into `build/native/`).
 
 ```bash
 npm install
